@@ -486,7 +486,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
   /* ---------- microphone: opens once, then stays on ---------- */
   const MSG_NO_MIC = 'The microphone isn’t available here, but you can keep exploring. Opening this file in Chrome or Safari and tapping “Try mic again” usually works.';
   const MSG_BLOCKED = 'The microphone is blocked. Allow microphone access for this page in your browser, then tap “Try mic again”.';
-  let micOn = false, micFailed = false, srLen = 0, openT = 0;
+  let micOn = false, micFailed = false, srLen = 0, openT = 0, srRestartT = 0;
 
   const micEnabled = () => {};
   function micListening(on) {
@@ -496,7 +496,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
   }
   /* A missing microphone never blocks the app: a small banner explains and offers a retry. */
   function micBlocked(msg) {
-    micOn = false; micFailed = true; cancelListen();
+    micOn = false; micFailed = true; clearTimeout(srRestartT); cancelListen();
     el.micbar.hidden = false; $('#micbarText').textContent = msg;
   }
   function restoreReady() { micListening(false); setDog('idle'); yourTurn(); openWindow(); }
@@ -508,7 +508,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
       if (el.lesson.hidden || micFailed) return;
       if (!micOn) { openWindow(); return; }
       if (L) { clearTimeout(L.t); clearTimeout(L.endT); }
-      L = { buf: '', part: '', alts: [], t: 0, endT: 0, base: srLen, at: Date.now(), concluded: false };
+      L = { buf: '', part: '', alts: [], t: 0, endT: 0, base: srLen, concluded: false };
       setDog('listening'); micListening(true);
       L.t = setTimeout(conclude, LISTEN_MS);
     }, 650);
@@ -525,7 +525,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
     const heards = [...l.alts, l.buf, l.part].filter(s => s && s.trim());
     L = null; micListening(false); evaluate(heards);
   }
-  const windowOpen = () => L && !L.concluded && Date.now() - L.at > 500;
+  const windowOpen = () => L && !L.concluded;
 
   async function initDictation() {
     try {
@@ -556,7 +556,21 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
   function startSR() {
     return new Promise(resolve => {
       let r, settled = false;
-      const done = ok => { if (!settled) { settled = true; resolve(ok); } };
+      const startWaitT = setTimeout(() => {
+        if (!settled) { done(false); micBlocked('The microphone did not start. Tap “Try mic again” to retry.'); }
+      }, 8000);
+      const done = ok => { if (!settled) { settled = true; clearTimeout(startWaitT); resolve(ok); } };
+      const scheduleStart = delay => {
+        clearTimeout(srRestartT);
+        srRestartT = setTimeout(() => {
+          if (rec !== r || !micOn) return;
+          try { r.start(); }
+          catch (e) {
+            if (e && e.name === 'InvalidStateError') scheduleStart(Math.min(delay * 2, 2000));
+            else { done(false); micBlocked(MSG_BLOCKED); }
+          }
+        }, delay);
+      };
       try { r = new SRC(); } catch (e) { micBlocked(MSG_NO_MIC); return done(false); }
       rec = r; r.lang = 'en-US'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 5;
       r.onstart = () => { srLen = 0; if (L) L.base = 0; done(true); };
@@ -579,9 +593,12 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-of
         if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) { srFailed = true; done(false); micBlocked(MSG_BLOCKED); }
         else if (e.error === 'network') { done(false); micBlocked('Speech recognition needs an internet connection. Check it, then tap “Try mic again”.'); }
       };
-      r.onend = () => { if (rec !== r || !micOn) { done(false); return; } setTimeout(() => { try { r.start(); } catch (err) {} }, 250); };
+      r.onend = () => { if (rec !== r || !micOn) { done(false); return; } scheduleStart(250); };
       micOn = true;
-      try { r.start(); } catch (e) { done(false); micBlocked(MSG_BLOCKED); }
+      try { r.start(); } catch (e) {
+        if (e && e.name === 'InvalidStateError') scheduleStart(250);
+        else { done(false); micBlocked(MSG_BLOCKED); }
+      }
     });
   }
   /* Must be called straight from a tap: browsers only open the microphone from a gesture. */
